@@ -592,7 +592,10 @@ func TestTGGroupSpeakerVerifiedTransportAtHandleJob(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			ws, db := r49TGSetup(t, "558:AAA-hjob-token", "gatebot")
-			ctx := seedCanonicalPlatformReplyPolicy(t, db, tenant.DefaultTenantID, string(ChannelTelegram), "1", c01ReplyAgentID)
+			testutil.ResetSchema(t, db, &model.Channel{}, &model.ChannelAccount{}, &model.PlatformChannelAccount{}, &model.AIAgent{})
+			ctx := customEditionContext(tenant.WithTenantID(context.Background(), tenant.DefaultTenantID))
+			seedPlatformReplyPolicy(t, db, tenant.DefaultTenantID, "telegram", "1", true, true)
+			ws.SetAgentBindingService(ctx, NewChannelAgentBindingService())
 			apiStub := r49SeverTGAPI(t, ws)
 			// 账号必须同时开着 AI 开关，否则 shouldTriggerAI 恒 false ⇒ 搬运行没有牙齿
 			if err := db.Model(&model.TelegramAccount{}).Where("id = 1").
@@ -625,7 +628,7 @@ func TestTGGroupSpeakerVerifiedTransportAtHandleJob(t *testing.T) {
 			// 每格一套隔离缓存：ai_processing 排他标记按会话建键，共用会把后跑的腿静默挡下
 			ing := NewInboxIngressService()
 			ws.SetIngressSvc(ing)
-			ws.SetSalesEngine(context.Background(), &SalesEngine{})
+			ws.SetSalesEngine(ctx, &SalesEngine{})
 			if !ws.shouldTriggerAI(ctx, ChannelTelegram, "1") {
 				t.Fatal("前置不成立：TG 账号的 AI 开关没生效，后面的计数断言没有意义")
 			}
@@ -633,9 +636,9 @@ func TestTGGroupSpeakerVerifiedTransportAtHandleJob(t *testing.T) {
 
 			// 控制腿：先证明计数器活着，否则"0 次"分不清是被判据挡下还是根本没接上
 			ws.triggerSalesEngine(ctx, ChannelTelegram, "1",
-				&ParsedPayload{EventID: "ctl-" + uid},
+				&ParsedPayload{EventID: "ctl-" + uid, Extra: map[string]any{"account_namespace": AccountNamespacePlatform}},
 				&model.MessageHub{TenantID: tenant.DefaultTenantID, Platform: "telegram", AccountID: "1", ConversationID: "ctl-conv-" + uid,
-					Extra: map[string]any{"account_namespace": AccountNamespacePlatform}})
+					IsGroup: true, GroupID: "ctl-conv-" + uid, Extra: map[string]any{"account_namespace": AccountNamespacePlatform}})
 			deadline := time.Now().Add(2 * time.Second)
 			for time.Now().Before(deadline) && salesEntry() == 0 {
 				time.Sleep(20 * time.Millisecond)
@@ -695,7 +698,10 @@ func TestTGGroupSpeakerVerifiedTransportAtHandleJob(t *testing.T) {
 	// 没装门控的群：同一条空正文发言不得因为"没被互锁"就享受放行策略
 	t.Run("未装门控的群不触发", func(t *testing.T) {
 		ws, db := r49TGSetup(t, "559:AAA-nogate-token", "gatebot")
-		ctx := seedCanonicalPlatformReplyPolicy(t, db, tenant.DefaultTenantID, string(ChannelTelegram), "1", c01ReplyAgentID)
+		testutil.ResetSchema(t, db, &model.Channel{}, &model.ChannelAccount{}, &model.PlatformChannelAccount{}, &model.AIAgent{})
+		ctx := customEditionContext(tenant.WithTenantID(context.Background(), tenant.DefaultTenantID))
+		seedPlatformReplyPolicy(t, db, tenant.DefaultTenantID, "telegram", "1", true, true)
+		ws.SetAgentBindingService(ctx, NewChannelAgentBindingService())
 		r49SeverTGAPI(t, ws)
 		if err := db.Model(&model.TelegramAccount{}).Where("id = 1").
 			Update("ai_agent_enabled", true).Error; err != nil {
@@ -709,15 +715,15 @@ func TestTGGroupSpeakerVerifiedTransportAtHandleJob(t *testing.T) {
 		}
 		ing := NewInboxIngressService()
 		ws.SetIngressSvc(ing)
-		ws.SetSalesEngine(context.Background(), &SalesEngine{})
+		ws.SetSalesEngine(ctx, &SalesEngine{})
 		if !ws.shouldTriggerAI(ctx, ChannelTelegram, "1") {
 			t.Fatal("前置不成立：TG 账号的 AI 开关没生效")
 		}
 		salesEntry := batchKSalesEngineEntryCounter(t)
 		ws.triggerSalesEngine(ctx, ChannelTelegram, "1",
-			&ParsedPayload{EventID: "ctl-nogate"},
+			&ParsedPayload{EventID: "ctl-nogate", Extra: map[string]any{"account_namespace": AccountNamespacePlatform}},
 			&model.MessageHub{TenantID: tenant.DefaultTenantID, Platform: "telegram", AccountID: "1", ConversationID: "ctl-nogate-conv",
-				Extra: map[string]any{"account_namespace": AccountNamespacePlatform}})
+				IsGroup: true, GroupID: "ctl-nogate-conv", Extra: map[string]any{"account_namespace": AccountNamespacePlatform}})
 		deadline := time.Now().Add(2 * time.Second)
 		for time.Now().Before(deadline) && salesEntry() == 0 {
 			time.Sleep(20 * time.Millisecond)

@@ -15,23 +15,27 @@ import (
 	"unicode/utf8"
 
 	"hivemtk-user/internal/channelgw"
+	"hivemtk-user/internal/dto"
 	"hivemtk-user/internal/model"
 	"hivemtk-user/internal/pkg/channelbus"
 	"hivemtk-user/internal/pkg/metrics"
 	"hivemtk-user/internal/pkg/tenant"
 	"hivemtk-user/internal/pkg/tracing"
 	"hivemtk-user/internal/pkg/utils/logger"
+	"hivemtk-user/internal/pkg/utils/response"
 	"hivemtk-user/internal/service"
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 )
 
-// HTTP 端点参数（DB 驱动，以下为 fallback 默认值）
-// 实际运行时通过 service.GlobalConfigParam() 按 group=bridge 读取 DB 参数：
+// HTTP 端点边界：请求体固定为 4 MiB；消息条数由 DB 驱动，以下为 fallback。
+// 实际运行时通过 service.GlobalConfigParam() 读取：
 //
-//	bridge.ingest_max_body_bytes → HTTPIngestMaxBodySize (fallback)
 //	bridge.ingest_max_messages → HTTPIngestMaxMessages (fallback)
+//
+// 旧 ingest_max_body_bytes 读取点已随旧 HTTP ingest 入口删除，参数已下架。
+// 如需动态请求体上限，须先统一全局 body、鉴权扫描及 gateway 三层限制。
 //
 // 长轮询超时两个旋钮（bridge.polling_max_timeout / polling_default_timeout）
 // 已下架，对应的 HTTPPollingMaxTimeout / HTTPPollingDefaultTimeout
@@ -132,6 +136,13 @@ func (h *BridgeIngestHandler) callPersistHistory(ctx context.Context, ev *model.
 	return h.ingress.PersistBridgeHistory(ctx, ev, direction)
 }
 
+func (h *BridgeIngestHandler) callPersistHistoryWithStatus(ctx context.Context, ev *model.MessageEvent, direction string) (string, error) {
+	if h.mockPersist != nil {
+		return "", h.mockPersist(ctx, ev, direction)
+	}
+	return h.ingress.PersistBridgeHistoryWithStatus(ctx, ev, direction)
+}
+
 func (h *BridgeIngestHandler) GetBridgeOutbox(c *gin.Context) {
 	channel := NormalizeBridgeChannel(c.Query("channel"))
 	accountID := c.Query("account_id")
@@ -176,6 +187,14 @@ func (h *BridgeIngestHandler) GetBridgeOutbox(c *gin.Context) {
 	if channel == "" {
 		bridgeOutboxError("channel_required")
 		c.JSON(http.StatusBadRequest, gin.H{"status": "error", "message": "channel required"})
+		return
+	}
+	protocol := c.Query("delivery_protocol")
+	if protocol == "" {
+		protocol = c.Query("v")
+	}
+	if protocol != strconv.Itoa(dto.BridgeOutboundProtocol) {
+		response.Envelope(c, http.StatusUpgradeRequired, gin.H{"status": "error", "message": "delivery_protocol=4 required"})
 		return
 	}
 	if err := touchBridgeAccountOnline(ctx, channel, accountID); err != nil {
@@ -298,36 +317,13 @@ func (h *BridgeIngestHandler) AckBridgeOutbox(c *gin.Context) {
 		return
 	}
 
-	if len(req.Items) > 0 {
-		for _, it := range req.Items {
-			if it.MsgID == "" || it.ConversationID == "" {
-				c.JSON(http.StatusBadRequest, gin.H{
-					"status":  "error",
-					"message": "conversation_id required (v2 items[] must carry msg_id + conversation_id)",
-				})
-				return
-			}
-			// v2 的 status 是逐项给的，下面 v1 那道校验拦不住它：未知状态会一路走到 service 报错，
-			// 这里回 500。而 v2 是按 (conversation_id, status) 分组后遍历 map 逐组落库的，
-			// 遍历序随机 ⇒ 同一个请求有时好项已落库、有时一格没落（实测 20 次 15 中 5 空），
-			// 客户端只看到 500 无从判断该重试还是该改参数。没落库的那些行留在"欠交付"集合里，
-			// 30s 认领租约到期后被重新下发，最多 20 次。所以这里在任何写之前先把整批的
-			// status 验完：要么全收，要么一格不动并报出到底是哪个值不认。
-			st := it.Status
-			if st == "" {
-				st = model.BridgeAckStatusDelivered
-			}
-			// CH-37b 刀4（R2/R6）：校验扩为三值（delivered/failed/unknown）。unknown=
-			// 「已提交但结果不明」真终态（永不自动重发，对账走显式迁移），与其余值同样
-			// 在任何写之前整批验完，维持「要么全收，要么一格不动」的批语义。
-			if !model.IsBridgeAckTerminalStatus(st) {
-				c.JSON(http.StatusBadRequest, gin.H{
-					"status":  "error",
-					"message": fmt.Sprintf("invalid status: %q (must be delivered, failed or unknown)", it.Status),
-				})
-				return
-			}
-		}
+	if req.V != dto.BridgeOutboundProtocol {
+		response.Envelope(c, http.StatusUpgradeRequired, gin.H{"status": "error", "message": "v=4 required"})
+		return
+	}
+	if len(req.Items) == 0 || len(req.MsgIDs) != 0 || len(req.Fence) != 0 || req.Status != "" {
+		response.Envelope(c, http.StatusBadRequest, gin.H{"status": "error", "message": "scoped items required"})
+		return
 	}
 
 	maxAckMsgIDs := runtimeMaxAckMsgIDs(c.Request.Context())
@@ -338,11 +334,20 @@ func (h *BridgeIngestHandler) AckBridgeOutbox(c *gin.Context) {
 		})
 		return
 	}
-	// G-06：v3 claim 栅栏在任何写之前解析；非法 claimed_at 整批 400。
-	claimFence, fenceErr := buildAckClaimFence(&req)
-	if fenceErr != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"status": "error", "message": fenceErr.Error()})
-		return
+	items := make([]dto.BridgeOutboundAckItem, 0, len(req.Items))
+	for _, item := range req.Items {
+		claimedAt, err := time.Parse(time.RFC3339Nano, item.ClaimedAt)
+		if err != nil {
+			response.Envelope(c, http.StatusBadRequest, gin.H{"status": "error", "message": "valid claimed_at required per item"})
+			return
+		}
+		items = append(items, dto.BridgeOutboundAckItem{
+			BridgeOutboundClaim: dto.BridgeOutboundClaim{
+				TenantID: item.TenantID, Platform: item.Platform, AccountID: item.AccountID,
+				MsgID: item.MsgID, ConversationID: item.ConversationID, ClaimedAt: claimedAt.UTC(), PushAttempts: item.PushAttempts,
+			},
+			Status: item.Status, Error: item.Error,
+		})
 	}
 	ctx := c.Request.Context()
 	logger.Ctx(ctx).Info().
@@ -357,80 +362,15 @@ func (h *BridgeIngestHandler) AckBridgeOutbox(c *gin.Context) {
 		Int("body_items_count", len(req.Items)).
 		Msg("[Bridge HTTP] 收到 outbox ack 请求")
 
-	terminalStatus := req.Status
-	if terminalStatus == "" {
-		terminalStatus = model.BridgeAckStatusDelivered
-	}
-
-	// CH-37b 刀4（R2/R6）：v1 body status 同步扩为三值（delivered/failed/unknown）。
-	// unknown 走下方同一 AckOutboundDeliveredDetailed 路径，行级落 unknown 终态。
-	if !model.IsBridgeAckTerminalStatus(terminalStatus) {
-		c.JSON(http.StatusBadRequest, gin.H{
-			"status":  "error",
-			"message": fmt.Sprintf("invalid status: %q (must be delivered, failed or unknown)", terminalStatus),
-		})
-		return
-	}
-
-	var ackResult *service.AckOutboundResult
-	if len(req.Items) > 0 {
-		type groupKey struct {
-			conv   string
-			status string
-		}
-		groups := make(map[groupKey][]service.BridgeOutboundAckInput)
-		for _, it := range req.Items {
-			st := it.Status
-			if st == "" {
-				st = model.BridgeAckStatusDelivered
-			}
-			k := groupKey{conv: it.ConversationID, status: st}
-			groups[k] = append(groups[k], service.BridgeOutboundAckInput{
-				MsgID: it.MsgID, ConversationID: it.ConversationID, Status: it.Status, Error: it.Error,
-			})
-		}
-		merged := &service.AckOutboundResult{Items: make([]service.AckOutboundItem, 0)}
-		for k, inputs := range groups {
-			ids := make([]string, 0, len(inputs))
-			perItem := make(map[string]service.BridgeOutboundAckInput, len(inputs))
-			for _, in := range inputs {
-				ids = append(ids, in.MsgID)
-				perItem[in.MsgID] = in
-			}
-			var part *service.AckOutboundResult
-			var err error
-			if len(claimFence) > 0 {
-				part, err = h.ingress.AckOutboundDeliveredDetailedFenced(ctx, channel, accountID, ids, k.conv, k.status, perItem, claimFence)
-			} else {
-				part, err = h.ingress.AckOutboundDeliveredDetailed(ctx, channel, accountID, ids, k.conv, k.status, perItem)
-			}
-			if err != nil {
-				logger.Ctx(ctx).Error().Err(err).Str("module", "bridge").Str("channel", channel).Msg("[Bridge] AckOutboundDeliveredDetailed(v2) failed")
-				c.JSON(http.StatusInternalServerError, gin.H{"status": "error", "message": "ack failed"})
-				return
-			}
-			merged.AffectedCount += part.AffectedCount
-			merged.AckedItemsCount += part.AckedItemsCount
-			merged.FailedItemsCount += part.FailedItemsCount
-			merged.UnknownItemsCount += part.UnknownItemsCount
-			merged.DuplicateCount += part.DuplicateCount
-			merged.NotFoundCount += part.NotFoundCount
-			merged.NotInScopeCount += part.NotInScopeCount
-			merged.Items = append(merged.Items, part.Items...)
-		}
-		ackResult = merged
-	} else {
-		var err error
-		if len(claimFence) > 0 {
-			ackResult, err = h.ingress.AckOutboundDeliveredDetailedFenced(ctx, channel, accountID, req.MsgIDs, "", terminalStatus, nil, claimFence)
-		} else {
-			ackResult, err = h.ingress.AckOutboundDeliveredDetailed(ctx, channel, accountID, req.MsgIDs, "", terminalStatus, nil)
-		}
-		if err != nil {
-			logger.Ctx(ctx).Error().Err(err).Str("module", "bridge").Str("channel", channel).Msg("[Bridge] AckOutboundDeliveredDetailed failed")
-			c.JSON(http.StatusInternalServerError, gin.H{"status": "error", "message": "ack failed"})
+	ackResult, err := h.ingress.AckOutboundClaims(ctx, channel, accountID, items)
+	if err != nil {
+		if errors.Is(err, service.ErrOutboundClaimInvalid) {
+			response.Envelope(c, http.StatusBadRequest, gin.H{"status": "error", "message": "invalid outbound scope, claim or status"})
 			return
 		}
+		logger.Ctx(ctx).Error().Err(err).Str("module", "bridge").Str("channel", channel).Msg("[Bridge] AckOutboundClaims failed")
+		response.Envelope(c, http.StatusInternalServerError, gin.H{"status": "error", "message": "ack failed"})
+		return
 	}
 	logger.Ctx(ctx).Info().
 		Str("module", "bridge").
@@ -486,23 +426,30 @@ func (h *BridgeIngestHandler) applyAckDispositions(
 	// 只推进真正翻转为 acked 的行：fenced ack 的 duplicate（行已被回收/重领）不得把
 	// 处置台账推到 replied，否则出现「台账已回复、hub 仍 pending」并被再次下发。
 	// ack.Items 为空表示调用方未提供逐项结果（旧/测试路径），沿用原语义不筛选。
-	acked := make(map[string]bool, len(ack.Items))
+	type ackIdentity struct{ msgID, conversationID string }
+	key := func(msgID, conversationID string) ackIdentity {
+		if req.V != dto.BridgeOutboundProtocol {
+			conversationID = ""
+		}
+		return ackIdentity{msgID, conversationID}
+	}
+	acked := make(map[ackIdentity]bool, len(ack.Items))
 	for _, it := range ack.Items {
 		if it.Status == model.BridgeAckStatusAcked {
-			acked[it.MsgID] = true
+			acked[key(it.MsgID, it.ConversationID)] = true
 		}
 	}
 	// 注意：不能用 len(acked)==0 判断「无逐项结果」——全部 item 都是 duplicate 时
 	// 该 map 同样为空，会把整批放行。是否有逐项结果只看 ack.Items 本身。
 	filterByAck := len(ack.Items) > 0
-	ackedOnly := func(id string) bool { return !filterByAck || acked[id] }
+	ackedOnly := func(id, conversationID string) bool { return !filterByAck || acked[key(id, conversationID)] }
 	if len(req.Items) > 0 {
 		for _, it := range req.Items {
 			st := it.Status
 			if st == "" {
 				st = model.BridgeAckStatusDelivered
 			}
-			if st != model.BridgeAckStatusDelivered || !ackedOnly(it.MsgID) {
+			if st != model.BridgeAckStatusDelivered || !ackedOnly(it.MsgID, it.ConversationID) {
 				continue
 			}
 			inputs = append(inputs, service.OutboxAckDispositionInput{
@@ -516,7 +463,7 @@ func (h *BridgeIngestHandler) applyAckDispositions(
 		}
 		if st == model.BridgeAckStatusDelivered {
 			for _, id := range req.MsgIDs {
-				if !ackedOnly(id) {
+				if !ackedOnly(id, "") {
 					continue
 				}
 				inputs = append(inputs, service.OutboxAckDispositionInput{MsgID: id, Status: st})
@@ -632,7 +579,7 @@ type UnifiedChannelGatewayResponse struct {
 // HandleGateway 统一渠道入口：identify_code 鉴权（BridgeIngressGuard）+ 租户自证。
 // action=report 上报入收件箱；action=ack 确认下发；action=heartbeat 在线心跳。
 func (h *BridgeIngestHandler) HandleGateway(c *gin.Context) {
-	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 4<<20)
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, HTTPIngestMaxBodySize)
 	// F-S056-01：action=ack 会复用 AckBridgeOutbox，而 ShouldBindJSON 是一次性消费
 	// body 的。先把 body 读成字节并重新挂回，ack 分支才能再解析一次——否则它读到
 	// EOF，msg_ids/items 全丢，所有 gateway ack 恒 400 invalid body。
@@ -780,6 +727,7 @@ func (h *BridgeIngestHandler) handleGatewayReport(c *gin.Context, req *UnifiedCh
 			continue
 		}
 		// history 只落库、不触发 AI：历史上下文不是新消息。
+		var persistedInboundHistoryIDs []string
 		if len(m.History) > 0 {
 			liveEventID := m.EventID
 			for _, it := range m.History {
@@ -801,10 +749,13 @@ func (h *BridgeIngestHandler) handleGatewayReport(c *gin.Context, req *UnifiedCh
 				if histDir == "" {
 					histDir = "inbound"
 				}
-				if perr := h.callPersistHistory(ctx, histEvent, histDir); perr != nil {
+				persistedID, perr := h.callPersistHistoryWithStatus(ctx, histEvent, histDir)
+				if perr != nil {
 					logger.Ctx(ctx).Warn().Err(perr).Str("module", "bridge").
 						Str("event_id", it.EventID).Str("conv_id", m.ConversationID).
 						Msg("[Gateway] history 上下文落库失败")
+				} else if histDir == "inbound" && persistedID != "" {
+					persistedInboundHistoryIDs = append(persistedInboundHistoryIDs, persistedID)
 				}
 			}
 		}
@@ -817,6 +768,7 @@ func (h *BridgeIngestHandler) handleGatewayReport(c *gin.Context, req *UnifiedCh
 			ev.Extra["tenant_id"] = strconv.FormatUint(uint64(tenantID), 10)
 		}
 		ev.InstallationID = installationID
+		ev.BridgeHistoryPersistedIDs = persistedInboundHistoryIDs
 		applyGatewaySageXSource(ev, m, identity)
 
 		// internal_only：只落库、不进总线（伴生工具回填本地历史，不产生 AI 回复）。
@@ -965,41 +917,13 @@ type BridgeOutboxAckRequest struct {
 	Fence  map[string]string     `json:"fence,omitempty"`
 }
 
-func buildAckClaimFence(req *BridgeOutboxAckRequest) (service.AckOutboundClaimFence, error) {
-	if req == nil {
-		return nil, nil
-	}
-	fence := make(service.AckOutboundClaimFence, len(req.Items)+len(req.Fence))
-	for _, it := range req.Items {
-		if it.ClaimedAt == "" {
-			continue
-		}
-		t, err := time.Parse(time.RFC3339Nano, it.ClaimedAt)
-		if err != nil {
-			return nil, fmt.Errorf("invalid claimed_at for %s: %w", it.MsgID, err)
-		}
-		fence[it.MsgID] = t.UTC()
-	}
-	for id, raw := range req.Fence {
-		if raw == "" {
-			continue
-		}
-		t, err := time.Parse(time.RFC3339Nano, raw)
-		if err != nil {
-			return nil, fmt.Errorf("invalid fence claimed_at for %s: %w", id, err)
-		}
-		fence[id] = t.UTC()
-	}
-	if len(fence) == 0 {
-		return nil, nil
-	}
-	return fence, nil
-}
-
 func writeOutboxJSON(c *gin.Context, hubs []*model.MessageHub) {
 	msgs := make([]BridgeOutboxMessage, 0, len(hubs))
 	for _, hub := range hubs {
 		msgs = append(msgs, BridgeOutboxMessage{
+			TenantID:       hub.TenantID,
+			Platform:       hub.Platform,
+			AccountID:      hub.AccountID,
 			MsgID:          hub.MsgID,
 			ConversationID: hub.ConversationID,
 			MsgType:        hub.MsgType,
@@ -1018,6 +942,9 @@ func writeOutboxJSON(c *gin.Context, hubs []*model.MessageHub) {
 }
 
 type BridgeOutboxMessage struct {
+	TenantID       uint          `json:"tenant_id"`
+	Platform       string        `json:"platform"`
+	AccountID      string        `json:"account_id"`
 	MsgID          string        `json:"msg_id"`
 	ConversationID string        `json:"conversation_id"`
 	MsgType        string        `json:"msg_type"`
@@ -1033,6 +960,9 @@ type BridgeOutboxMessage struct {
 }
 
 type BridgeOutboxAckItem struct {
+	TenantID       uint   `json:"tenant_id"`
+	Platform       string `json:"platform"`
+	AccountID      string `json:"account_id"`
 	MsgID          string `json:"msg_id"`
 	ConversationID string `json:"conversation_id"`
 	Status         string `json:"status,omitempty"`

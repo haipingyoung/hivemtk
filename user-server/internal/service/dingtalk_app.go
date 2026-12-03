@@ -144,6 +144,7 @@ func (s *DingTalkAppService) ReceiveMessage(ctx context.Context, accountID uint,
 		AIAgent:        agent,
 		Extra: map[string]any{
 			"account_id":                 fmt.Sprintf("%d", accountID),
+			"sender_type":                "customer",
 			"channel_msg_id":             msg.MsgID,
 			"session_webhook":            msg.SessionWebhook,
 			"session_webhook_expired_at": msg.SessionWebhookExpiredTime,

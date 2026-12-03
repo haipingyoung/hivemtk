@@ -11,9 +11,6 @@ import (
 	"hivemtk-user/internal/pkg/tenant"
 )
 
-// buildIncomingContextView 在编排器入口为单次入站构建不可变上下文快照。
-// 构建器未装配时安全降级到原有有限历史路径；一旦装配，缺失权威元数据即
-// fail-closed，避免把猜测的 scope 当成已验证事实。
 func buildIncomingContextView(
 	ctx context.Context,
 	in *IncomingContext,
@@ -33,9 +30,6 @@ func buildIncomingContextView(
 		return nil, errors.New("上下文租户范围无效")
 	}
 	if !ok || tid == 0 {
-		// off 模式（单商户私有部署）的桥接入站 ctx 不绑定租户；不能因此把
-		// 权威上下文降级成有限历史（2026-11-28 分支审计实测降级日志）。
-		// on 模式未绑定仍 fail-closed，绝不用默认租户兜别家数据。
 		if tenant.IsMultiTenant() {
 			return nil, errors.New("上下文租户范围无效")
 		}
@@ -58,7 +52,6 @@ func buildIncomingContextView(
 	if visibility == "" {
 		visibility = agentcontext.VisibilityPublic
 		if in.IsGroup {
-			// 群聊缺权威可见性证明时 fail-closed，不能默认为公开。
 			visibility = agentcontext.VisibilityUnknown
 		}
 	}

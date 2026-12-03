@@ -23,6 +23,7 @@ import (
 	"hivemtk-user/internal/dto"
 	"hivemtk-user/internal/model"
 	dbutil "hivemtk-user/internal/pkg/db"
+	"hivemtk-user/internal/pkg/edition"
 	"hivemtk-user/internal/pkg/featureflag"
 	"hivemtk-user/internal/pkg/tenant"
 	"hivemtk-user/internal/pkg/testutil"
@@ -301,11 +302,17 @@ func setupQQFullchain(t *testing.T) *qqFullchainEnv {
 	if err := database.Create(&agent).Error; err != nil {
 		t.Fatalf("seed ai agent: %v", err)
 	}
-	policy := database.Model(&model.ChannelAccount{}).Where("tenant_id = ? AND id = ?", identity.TenantID, identity.ID).Updates(map[string]any{
-		"auto_reply_agent_id": agent.ID, "group_reply_enabled": true, "private_reply_enabled": true,
-	})
-	if policy.Error != nil || policy.RowsAffected != 1 {
-		t.Fatalf("seed canonical reply policy: rows=%d err=%v", policy.RowsAffected, policy.Error)
+	policyContext := edition.WithContext(tenant.WithTenantID(context.Background(), acc.TenantID), edition.TypeCustom)
+	canonicalAccount, err := repository.NewPlatformChannelAccountRepositoryWithDB(database).
+		Resolve(policyContext, "qq", fmt.Sprintf("%d", acc.ID))
+	if err != nil || canonicalAccount == nil {
+		t.Fatalf("resolve canonical qq account: account=%v err=%v", canonicalAccount, err)
+	}
+	policyUpdate := database.WithContext(policyContext).Model(&model.ChannelAccount{}).
+		Where("tenant_id = ? AND id = ? AND status = ?", acc.TenantID, canonicalAccount.ID, 1).
+		Updates(map[string]any{"auto_reply_agent_id": agent.ID, "group_reply_enabled": true, "private_reply_enabled": true})
+	if policyUpdate.Error != nil || policyUpdate.RowsAffected != 1 {
+		t.Fatalf("enable canonical qq replies: rows=%d err=%v", policyUpdate.RowsAffected, policyUpdate.Error)
 	}
 	for _, isGroup := range []bool{false, true} {
 		decision, err := service.NewAccountMessageGate().Decide(tenant.WithTenantID(context.Background(), identity.TenantID), service.AccountMessageScope{

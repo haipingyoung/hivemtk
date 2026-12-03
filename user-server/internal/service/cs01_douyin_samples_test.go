@@ -184,7 +184,7 @@ func c01InboundHub(eventID, conv, sender, accountID, content string) *model.Mess
 		MsgType:        c01MsgType,
 		IsRead:         true,
 		SentAt:         c01EventTime(),
-		Extra:          map[string]any{"account_namespace": AccountNamespaceChannel},
+		Extra:          model.JSONMap{"account_namespace": AccountNamespaceChannel},
 	}
 }
 
@@ -234,12 +234,12 @@ func c01SetupAIForTenant(t *testing.T, fixtureTenant uint, rag *fakeRAGSearcher,
 		&model.WebhookEvent{}, &model.IntegrationAccount{}, &DelayedOutboundReply{},
 		&model.CustomerSession{}, &model.SessionMessage{}, &model.AISuggestion{},
 		&model.AgentStatus{}, &model.Customer{}, &model.FeedbackRecordORM{},
-		&model.Channel{}, &model.ChannelAccount{},
+		&model.Channel{}, &model.ChannelAccount{}, &model.AIAgent{},
 	)
 	if accountID := seedCanonicalBridgeOutboundAccount(t, database, fixtureTenant, c01Channel, "cs01-a1"); accountID != c01AccountA1 {
 		t.Fatalf("CS01 canonical 账号 ID=%q，期望 %q", accountID, c01AccountA1)
 	}
-	seedCanonicalAccountReplyPolicy(t, database, fixtureTenant, c01AccountA1, c01ReplyAgentID)
+	seedCanonicalReplyPolicy(t, database, fixtureTenant, c01AccountA1, true, false)
 
 	engine := NewSalesEngine(
 		newC01LLMDispatcher(t),
@@ -258,6 +258,7 @@ func c01SetupAIForTenant(t *testing.T, fixtureTenant uint, rag *fakeRAGSearcher,
 	ws := NewWebhookService()
 	t.Cleanup(func() { ws.Stop(context.Background()) })
 	ws.SetSmartOrchestrator(context.Background(), orch)
+	ws.SetAgentBindingService(context.Background(), NewChannelAgentBindingService())
 	return ws, orch, database
 }
 
@@ -317,7 +318,7 @@ func TestSmartCS01_SampleA_KnowledgeHit_AIReplyApprovedOutbound(t *testing.T) {
 	ws.runAIGeneration(ctx, ChannelDouyin, c01AccountA1, p, hubMsg, &IncomingContext{
 		Platform: model.Platform(c01Channel), AccountID: c01AccountA1,
 		SenderID: c01CustA, Content: c01Question, MessageID: c01EventA,
-	}, &AgentContext{AgentID: c01ReplyAgentID, EnableRAG: true})
+	}, boundReplyAgentForTest(t, ws, ctx, ChannelDouyin, c01AccountA1, false))
 
 	// 契约②：检索可计数、可追溯。
 	if rag.calls < 1 {
@@ -417,7 +418,7 @@ func TestSmartCS01_SampleB_LowConfidence_TransferToHuman_NoAIOutbound(t *testing
 		&IncomingContext{
 			Platform: model.Platform(c01Channel), AccountID: c01AccountA1,
 			SenderID: cust, Content: qLow, MessageID: evt,
-		}, &AgentContext{AgentID: c01ReplyAgentID, EnableRAG: true})
+		}, boundReplyAgentForTest(t, ws, ctx, ChannelDouyin, c01AccountA1, false))
 
 	// 契约①：检索发生过且无命中；决策为转人工（原因可查）。
 	if rag.calls < 1 {
@@ -496,12 +497,12 @@ func TestSmartCS01_ModelEmptyReply_FallbackNotMasqueradingAsKnowledgeHit(t *test
 		&model.WebhookEvent{}, &model.IntegrationAccount{}, &DelayedOutboundReply{},
 		&model.CustomerSession{}, &model.SessionMessage{}, &model.AISuggestion{},
 		&model.AgentStatus{}, &model.Customer{}, &model.FeedbackRecordORM{},
-		&model.Channel{}, &model.ChannelAccount{},
+		&model.Channel{}, &model.ChannelAccount{}, &model.AIAgent{},
 	)
 	if accountID := seedCanonicalBridgeOutboundAccount(t, database, c01TenantA, c01Channel, "cs01-empty"); accountID != c01AccountA1 {
 		t.Fatalf("CS01 empty canonical 账号 ID=%q，期望 %q", accountID, c01AccountA1)
 	}
-	seedCanonicalAccountReplyPolicy(t, database, c01TenantA, c01AccountA1, c01ReplyAgentID)
+	seedCanonicalReplyPolicy(t, database, c01TenantA, c01AccountA1, true, false)
 
 	rag := &fakeRAGSearcher{} // 有检索无命中：空输出不得被算作知识命中
 	engine := NewSalesEngine(newC01EmptyReplyDispatcher(t), fakeIntentRecognizer{}, fakeMemory{}, fakeSOP{}, rag, fakeScript{}, fakeCustomerLookup{})
@@ -509,6 +510,7 @@ func TestSmartCS01_ModelEmptyReply_FallbackNotMasqueradingAsKnowledgeHit(t *test
 	ws := NewWebhookService()
 	t.Cleanup(func() { ws.Stop(context.Background()) })
 	ws.SetSmartOrchestrator(context.Background(), orch)
+	ws.SetAgentBindingService(context.Background(), NewChannelAgentBindingService())
 
 	useLegacyBridgeFixture(t)
 	ctx := localBridgeSubmitContext(t, tenant.WithTenantID(context.Background(), c01TenantA), c01Channel, c01AccountA1, "text")
@@ -528,7 +530,7 @@ func TestSmartCS01_ModelEmptyReply_FallbackNotMasqueradingAsKnowledgeHit(t *test
 		&IncomingContext{
 			Platform: model.Platform(c01Channel), AccountID: c01AccountA1,
 			SenderID: cust, Content: c01Question, MessageID: evt,
-		}, &AgentContext{AgentID: c01ReplyAgentID, EnableRAG: true})
+		}, boundReplyAgentForTest(t, ws, ctx, ChannelDouyin, c01AccountA1, false))
 
 	// 契约①：恰 1 条降级出站行（pending；本腿不认领 ⇒ delivered=0）。
 	out := c01OutboundRows(t, database, conv)

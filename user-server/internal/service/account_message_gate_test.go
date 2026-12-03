@@ -96,6 +96,7 @@ func TestAccountMessageGate_RequiresExplicitVerifiedIdentity(t *testing.T) {
 	for _, mutate := range []func(*model.ChannelAccount){
 		func(a *model.ChannelAccount) { a.Status = 0 },
 		func(a *model.ChannelAccount) { a.AutoReplyAgentID = nil },
+		func(a *model.ChannelAccount) { a.AutoReplyAgentID = uintPtr(0) },
 		func(a *model.ChannelAccount) { a.PrivateReplyEnabled = false },
 	} {
 		copy := *account

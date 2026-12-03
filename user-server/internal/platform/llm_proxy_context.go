@@ -6,10 +6,10 @@ import (
 	"encoding/hex"
 	"net/http"
 	"sort"
+	"strconv"
 	"strings"
 )
 
-// LLMProxyContractVersion 标记携带上下文头的代理契约版本；平台侧按同一版本验签。
 const LLMProxyContractVersion = "llm-context-v2"
 
 const (
@@ -29,7 +29,6 @@ var llmProxyContextSignedHeaders = []string{
 	llmProxyIdempotencyHeader,
 }
 
-// buildLLMProxyContextHeaders 只上行不可逆 opaque session 标识，不把 canonical bus key 交给平台。
 func buildLLMProxyContextHeaders(meta LLMCallMeta) map[string]string {
 	headers := map[string]string{}
 	if meta.ContractVersion == "" || meta.ContractVersion != LLMProxyContractVersion {
@@ -49,7 +48,6 @@ func buildLLMProxyContextHeaders(meta LLMCallMeta) map[string]string {
 	return headers
 }
 
-// LLMProxySignatureV2 在 v1 的 method/uri/ts/nonce/body 摘要之外绑定上下文字段。
 func LLMProxySignatureV2(secret, method, requestURI string, base []string, headers map[string]string) string {
 	parts := make([]string, 0, len(base)+len(headers)+2)
 	parts = append(parts, llmProxySignDomain+"-context-v2", method, requestURI)
@@ -60,15 +58,8 @@ func LLMProxySignatureV2(secret, method, requestURI string, base []string, heade
 	return hex.EncodeToString(mac.Sum(nil))
 }
 
-// llmProxySignDomainContextV2 是 v2（身份绑定）× context-v2（上下文头绑定）的
-// 组合域，与平台端 middleware/merchant_llm_auth.go 逐字一致。
 const llmProxySignDomainContextV2 = "llm-proxy-v2-context"
 
-// LLMProxySignatureContextKeyV2 计算 v2 + context-v2 的签名：
-//
-//	llm-proxy-v2-context \n <merchantKey> \n <method> \n <RequestURI> \n <unix-ts> \n <nonce> \n <sha256(body)> \n <sorted headers>
-//
-// 与平台端 middleware.LLMProxySignatureContextKeyV2 逐字一致。
 func LLMProxySignatureContextKeyV2(secret, merchantKey, method, requestURI, timestamp, nonce string, body []byte, headers map[string]string) string {
 	sum := sha256.Sum256(body)
 	parts := []string{llmProxySignDomainContextV2, merchantKey, method, requestURI, timestamp, nonce,
@@ -79,8 +70,6 @@ func LLMProxySignatureContextKeyV2(secret, merchantKey, method, requestURI, time
 	return hex.EncodeToString(mac.Sum(nil))
 }
 
-// llmProxySortedHeaderParts 把签名覆盖的上下文头归一化为 "<lower-name>=<trimmed-value>"
-// 并按名字排序（HTTP 头大小写不敏感，不能把大小写差异带进签名材料）。
 func llmProxySortedHeaderParts(headers map[string]string) []string {
 	normalized := make(map[string]string, len(headers))
 	keys := make([]string, 0, len(headers))
@@ -106,4 +95,9 @@ func isLLMProxyOutcomeUnknown(resp *http.Response) bool {
 		return false
 	}
 	return strings.EqualFold(strings.TrimSpace(resp.Header.Get(llmProxyOutcomeHeader)), "outcome_unknown")
+}
+
+func parseInt64HeaderValue(v string) int64 {
+	n, _ := strconv.ParseInt(strings.TrimSpace(v), 10, 64)
+	return n
 }

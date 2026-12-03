@@ -13,7 +13,6 @@ import (
 	"hivemtk-user/internal/pkg/tenant"
 )
 
-// ConversationContextReader 只暴露构建器需要的历史读口。
 type ConversationContextReader interface {
 	List(ctx context.Context, query MessageHistoryQuery) ([]HistoryMessage, error)
 }
@@ -26,16 +25,13 @@ type AgentContextBuilderInput struct {
 	SharedBusiness []agentcontext.BusinessFact
 	OlderSummary   *agentcontext.MemorySummary
 	Participants   []agentcontext.Participant
-	// Memberships 是当前发言者在群内的成员关系证据；群聊历史过滤时交给
-	// FilterVisibleGroupMessages 做 fail-closed 判定。缺省时 member 可见性
-	// 只能靠消息显式 audience 证明。
-	Memberships   []model.ConversationMembership
-	PromptVersion string
-	PolicyKind    string
-	InputBudget   agentcontext.ContextBudget
-	OutputBudget  agentcontext.OutputBudget
-	Limit         int
-	Now           time.Time
+	Memberships    []model.ConversationMembership
+	PromptVersion  string
+	PolicyKind     string
+	InputBudget    agentcontext.ContextBudget
+	OutputBudget   agentcontext.OutputBudget
+	Limit          int
+	Now            time.Time
 }
 
 type ConversationContextBuilder struct {
@@ -153,9 +149,6 @@ func builderVisibleHistory(rows []HistoryMessage, currentSenderID string, scope 
 	}
 	var out []agentcontext.ContextMessage
 	if scope.IsGroup {
-		// 群聊历史统一走 fail-closed 过滤器：public 放行；member 必须有显式
-		// audience 或可证明的成员区间；private 必须显式 audience；未知可见性
-		// 永不授权。单聊仍沿用原有 audience/发言者口径。
 		out = FilterVisibleGroupMessages(messages, memberships, scope, currentSenderID).Visible
 	} else {
 		out = make([]agentcontext.ContextMessage, 0, len(rows))

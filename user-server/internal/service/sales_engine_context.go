@@ -8,8 +8,6 @@ import (
 	"hivemtk-user/internal/aiagent/llm"
 )
 
-// salesGenerateDispatchCallContext 返回销售生成场景的 canonical 续接键与幂等键。
-// 同一个总线 session 下 sales_generate 拥有独立状态行，不与其他执行场景串链。
 func salesGenerateDispatchCallContext(req *SalesRequest, step string) (sessionRef, idempotencyKey string) {
 	if req == nil {
 		return "", ""
@@ -33,8 +31,6 @@ func salesGenerateDispatchCallContext(req *SalesRequest, step string) (sessionRe
 	return sessionRef, llm.BuildRequestIdempotencyKey(messageID, string(agentcontext.ExecutionScenarioSalesGenerate), step)
 }
 
-// salesGenerateHistoryMessages 把统一上下文中的可见历史渲染成模型消息。
-// 真实消息 ID 与发送者进入内容，供证据引用与群聊归属判断；不可证明可见的历史一律丢弃。
 func salesGenerateHistoryMessages(view *agentcontext.AgentConversationContext) []llm.ChatMessage {
 	if view == nil || len(view.Recent) == 0 {
 		return nil
@@ -75,17 +71,10 @@ func salesGenerateHistoryMessages(view *agentcontext.AgentConversationContext) [
 	return out
 }
 
-// salesGeneratePlainDispatchRequest 构造无工具销售回复请求。
-// 有个性化上下文/总线 session 时禁止走最终答案缓存，只复用输入前缀缓存能力。
-// allowRawSessionHistory 决定是否允许回退到未经过统一上下文过滤的 SessionMessage 历史。
-// 只有完全没有 ContextView 的存量调用才允许；群聊或已装配统一上下文时一律禁止，
-// 防止绕过 audience/visibility 过滤把其他成员私有消息送进模型。
 func allowRawSessionHistory(req *SalesRequest) bool {
 	return req != nil && req.ContextView == nil
 }
 
-// renderContextHistoryForPrompt 把已过滤的统一上下文历史渲染成提示词文本。
-// 真实 MessageID 与发送者一并写入，便于证据归属；不引入任何未证明可见的消息。
 func renderContextHistoryForPrompt(view *agentcontext.AgentConversationContext) string {
 	messages := salesGenerateHistoryMessages(view)
 	if len(messages) == 0 {
@@ -123,8 +112,6 @@ func salesGeneratePlainDispatchRequest(req *SalesRequest, scenario llm.DispatchS
 	return result
 }
 
-// salesGenerateRetryBudgetOnTruncation 只在 finish_reason=length 且输出被截断时
-// 加倍输出预算重试一次，避免把半截回复当最终答案。
 func salesGenerateRetryMaxTokens(current int, finishReason, content string, retried bool) (int, bool) {
 	if retried || finishReason != "length" || strings.TrimSpace(content) == "" {
 		return current, true

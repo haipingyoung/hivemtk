@@ -123,6 +123,7 @@ var customerOwnedTables = []string{
 	"ai_insight_drafts", "business_account_authorizations", "companies",
 	"customer_company_relations", "customer_import_jobs",
 	"lead_mining_judgements", "lead_mining_notify_routes", "lead_notify_deliveries", "lead_notify_outbox",
+	"lead_analysis_scopes", "lead_analysis_receipts", "lead_analysis_cycles", "lead_analysis_effects",
 }
 
 // inbox 模块独占

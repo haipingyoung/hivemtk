@@ -170,6 +170,30 @@ func TestUpdateRejectsNonScalarAndUnparsablePayloads(t *testing.T) {
 	}
 }
 
+func TestUpdateRejectsRetiredIngestBodyLimit(t *testing.T) {
+	r, db, _ := newConfigParamWriteFixture(t)
+	const group, key = "bridge", "ingest_max_body_bytes"
+	before := storedValue(t, db, group, key)
+	code, msg := putValue(t, r, group, key, "8388608")
+	if code == 0 {
+		t.Fatal("已下架的请求体上限仍可编辑")
+	}
+	if !strings.Contains(msg, "下架") {
+		t.Errorf("拒绝理由应说明已下架，实际 %q", msg)
+	}
+	if got := storedValue(t, db, group, key); got != before {
+		t.Errorf("被拒后历史值改变：%q → %q", before, got)
+	}
+	var n int64
+	if err := db.Model(&model.ConfigParamAuditLog{}).
+		Where("param_group = ? AND param_key = ?", group, key).Count(&n).Error; err != nil {
+		t.Fatalf("查审计失败：%v", err)
+	}
+	if n != 0 {
+		t.Errorf("被拒的下架参数产生了 %d 条写入审计", n)
+	}
+}
+
 func TestUpdateRejectsBoolParamGarbage(t *testing.T) {
 	r, db, _ := newConfigParamWriteFixture(t)
 	const group, key = "cache", "faq_answer_enabled"

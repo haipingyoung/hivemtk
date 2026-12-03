@@ -10,6 +10,7 @@ import (
 	"hivemtk-user/internal/event"
 	"hivemtk-user/internal/model"
 	"hivemtk-user/internal/pkg/tenant"
+	"hivemtk-user/internal/pkg/testutil"
 )
 
 // 批K：QQ 入站的 AI 触发归属只有一处——dispatchQQ → 中台 Ingress（aiTrigger=TriggerInboundAI），
@@ -71,6 +72,8 @@ func batchKQQGroupEvent(evtID, content string) []byte {
 
 func TestBatchK_QQHandleJobDoesNotDoubleTriggerAI(t *testing.T) {
 	db := setupQQDB(t)
+	testutil.ResetSchema(t, db, &model.Channel{}, &model.ChannelAccount{}, &model.PlatformChannelAccount{}, &model.AIAgent{})
+	ctx := customEditionContext(tenant.WithTenantID(context.Background(), 1))
 	account := &model.QQAccount{
 		AccountName: "批K双触发号", AppID: "app-k-dup", AppSecret: "sec-k-dup",
 		WebhookSecret: "wh-k-dup", Status: 1, WebhookEnabled: true, AIAgentEnabled: true,
@@ -79,8 +82,9 @@ func TestBatchK_QQHandleJobDoesNotDoubleTriggerAI(t *testing.T) {
 		t.Fatalf("seed qq account: %v", err)
 	}
 	accountID := fmt.Sprintf("%d", account.ID)
-	ctx := seedCanonicalPlatformReplyPolicy(t, db, tenant.DefaultTenantID, "qq", accountID, c01ReplyAgentID)
+	seedPlatformReplyPolicy(t, db, tenant.DefaultTenantID, "qq", accountID, true, true)
 	ws := NewWebhookService()
+	ws.SetAgentBindingService(ctx, NewChannelAgentBindingService())
 	t.Cleanup(func() { ws.Stop(context.Background()) })
 
 	tr := &fakeAITrigger{}
@@ -99,7 +103,7 @@ func TestBatchK_QQHandleJobDoesNotDoubleTriggerAI(t *testing.T) {
 	// 正例腿（先跑）：证明总线接缝是活的，否则下面的 0 次分不清是守卫挡下了还是根本没接上。
 	// 空正文 ⇒ 引擎在 `user_message is empty` 处返回，不碰 LLM。
 	ws.triggerSalesEngine(ctx, ChannelQQ, accountID,
-		&ParsedPayload{EventID: "k-control"},
+		&ParsedPayload{EventID: "k-control", Extra: map[string]any{"account_namespace": AccountNamespacePlatform}},
 		&model.MessageHub{TenantID: tenant.DefaultTenantID, Platform: "qq", AccountID: accountID,
 			ConversationID: "k-control-conv", Extra: model.JSONMap{"account_namespace": AccountNamespacePlatform}})
 	deadline := time.Now().Add(2 * time.Second)

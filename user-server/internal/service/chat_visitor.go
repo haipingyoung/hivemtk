@@ -723,13 +723,24 @@ func (s *VisitorChatService) GetMessages(ctx context.Context, channelID, visitor
 	return s.messageRepo.GetBySessionID(ctx, sessionID, page, pageSize)
 }
 
+func (s *VisitorChatService) GetMessagesAfterID(ctx context.Context, channelID, visitorID, sessionID string, afterID uint, limit int) ([]*model.SessionMessage, int64, error) {
+	if _, err := s.GetSessionByVisitorSessionID(ctx, channelID, visitorID, sessionID); err != nil {
+		return nil, 0, err
+	}
+	return s.messageRepo.GetBySessionIDAfterID(ctx, sessionID, afterID, limit)
+}
+
 func (s *VisitorChatService) GetLatestActiveSession(ctx context.Context, channelID, visitorID string) (*model.CustomerSession, error) {
 	channel, err := s.resolveChannel(ctx, channelID)
 	if err != nil {
 		return nil, nil
 	}
+	accountID, err := s.visitorAccountKey(ctx, channel)
+	if err != nil {
+		return nil, err
+	}
 	session, err := s.sessionRepo.GetLatestActiveByPlatformAccountUser(ctx,
-		model.PlatformWebEmbed, channel.ChannelID, visitorID,
+		model.PlatformWebEmbed, accountID, visitorID,
 		[]model.SessionStatus{model.SessionStatusResolved, model.SessionStatusClosed},
 	)
 	if err != nil {

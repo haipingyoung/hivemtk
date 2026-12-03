@@ -159,16 +159,11 @@ func AssembleAgentContext(input ContextAssemblerInput) (*AgentConversationContex
 	}, nil
 }
 
-// groupAudienceProven 只在实际消息元数据能证明可见性时授予群 audience 证明。
-// 不能仅凭 SourcePolicyGroup（来自 is_group 标志）就认为可见性已被验证。
 func groupAudienceProven(input ContextAssemblerInput, kept []ContextMessage) bool {
 	if strings.TrimSpace(input.Scope.GroupID) == "" {
 		return false
 	}
-	if !input.Current.Visibility.IsProven() {
-		return false
-	}
-	if !messageVisibleToGroup(input.Current, input.Scope.GroupID) {
+	if !input.Current.Visibility.IsProven() || !messageVisibleToGroup(input.Current, input.Scope.GroupID) {
 		return false
 	}
 	for _, msg := range kept {

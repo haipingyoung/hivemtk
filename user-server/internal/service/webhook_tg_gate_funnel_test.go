@@ -143,7 +143,9 @@ func TestRecheck_SystemEventRowDoesNotTriggerAI(t *testing.T) {
 func TestTriggerInboundAIGateGuardForTelegramGroups(t *testing.T) {
 	const token = "560:AAA-funnel-token"
 	ws, db := r49TGSetup(t, token, "gatebot")
-	ctx := seedCanonicalPlatformReplyPolicy(t, db, tenant.DefaultTenantID, string(ChannelTelegram), "1", c01ReplyAgentID)
+	testutil.ResetSchema(t, db, &model.Channel{}, &model.ChannelAccount{}, &model.PlatformChannelAccount{}, &model.AIAgent{})
+	seedPlatformReplyPolicy(t, db, 1, "telegram", "1", true, true)
+	ctx := tenant.WithTenantID(context.Background(), 1)
 	r49SeverTGAPI(t, ws)
 	r55SeedGate(t, db)
 	r55SeedMember(t, db, "701", false) // 待验证：进来了也该被挡
@@ -181,10 +183,10 @@ func TestTriggerInboundAIGateGuardForTelegramGroups(t *testing.T) {
 
 	// ① 门控群 + 未验证发言人
 	ws.TriggerInboundAI(ctx, string(ChannelTelegram), "1", "-100", "701", "有人吗", "r55-f-unverified",
-		WithGroup("-100", "三人行 — 泛技术交流"), WithAccountNamespace(AccountNamespacePlatform))
+		WithAccountNamespace(AccountNamespacePlatform), WithGroup("-100", "三人行 — 泛技术交流"))
 	// ② 门控群 + 已放行发言人（正对照：漏斗是活的）
 	ws.TriggerInboundAI(ctx, string(ChannelTelegram), "1", "-100", "702", "群主在吗", "r55-f-verified",
-		WithGroup("-100", "三人行 — 泛技术交流"), WithAccountNamespace(AccountNamespacePlatform))
+		WithAccountNamespace(AccountNamespacePlatform), WithGroup("-100", "三人行 — 泛技术交流"))
 	// ③ 同一个未验证的人改在私聊说话：互锁只管群，不该把私聊一起封掉
 	ws.TriggerInboundAI(ctx, string(ChannelTelegram), "1", "701", "701", "验证码呢", "r55-f-private", WithAccountNamespace(AccountNamespacePlatform))
 	// ④ 私聊会话 id 上"恰好也有门控+待验证台账"的形状：守卫的覆盖面按 IsGroup 划，

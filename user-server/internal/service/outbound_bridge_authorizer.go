@@ -21,7 +21,7 @@ type bridgeChannelLookup interface {
 }
 
 func NewBridgeAccountOutboundAuthorizer() BridgeCapabilityAuthorizer {
-	return newBridgeAccountOutboundAuthorizer(
+	return NewBridgeAccountOutboundAuthorizerWithRepositories(
 		repository.NewChannelAccountRepository(),
 		repository.NewChannelRepository(),
 	)
@@ -58,6 +58,19 @@ func newBridgeAccountOutboundAuthorizer(accounts bridgeAccountLookup, channels b
 		ch, err := channels.GetByID(ctx, tenantID, acc.ChannelID)
 		if err != nil {
 			return bridgeAuthDenied("capability_storage_unavailable")
+		}
+		if ch == nil {
+			if globals, ok := channels.(interface {
+				GetGlobalByID(context.Context, uint) (*model.Channel, error)
+			}); ok {
+				ch, err = globals.GetGlobalByID(ctx, acc.ChannelID)
+				if err != nil {
+					return bridgeAuthDenied("capability_storage_unavailable")
+				}
+				if ch != nil && (ch.TenantID != repository.ChannelGlobalTenantID || ch.ID != acc.ChannelID) {
+					return bridgeAuthDenied("account_channel_mismatch")
+				}
+			}
 		}
 		if ch == nil || NormalizeChannelType(ch.Code) != normalized {
 			return bridgeAuthDenied("account_channel_mismatch")

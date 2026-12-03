@@ -2,20 +2,18 @@
 import PageHeader from '../components/PageHeader.vue'
 import ArchitectureDiagram from '../components/ArchitectureDiagram.vue'
 import ToolchainSection from '../components/ToolchainSection.vue'
-import WhyHiveMTKSection from '../components/WhyHiveMTKSection.vue'
 </script>
 
 <template>
   <div>
     <PageHeader
-      :kicker="'45 个智能体工具'"
-      :title="['ReAct 智能体编排，', '为真实业务量设计']"
+      kicker="技术架构"
+      :title="['后端分层与', '消息总线实现']"
       :gradient-index="1"
-      :subtitle="'45 个智能体工具 + 9 步 LLM 路由 Pipeline + 三层缓存 + 全链路 TraceID + 限流重试降级审计计费。不是玩具 Demo，是扛得住生产的工程。'"
-      :breadcrumbs="[{ label: '首页', href: '/' }, { label: '工程能力' }]"
+      subtitle="了解 Go 五层架构、渠道接入、统一消息处理、数据存储与 HTTP outbox 投递。"
+      :breadcrumbs="[{ label: '首页', href: '/' }, { label: '技术架构' }]"
     />
     <ArchitectureDiagram />
     <ToolchainSection />
-    <WhyHiveMTKSection />
   </div>
 </template>

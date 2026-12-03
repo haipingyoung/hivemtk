@@ -97,10 +97,6 @@ func (r *wiringContextReader) List(_ context.Context, query MessageHistoryQuery)
 	return r.rows, nil
 }
 
-// TestBuildIncomingContextViewOffModeDefaultsTenant 离线单机（TENANT_MODE=off）的
-// 桥接入站 ctx 未绑定租户；上下文构建器不能因此降级——2026-11-28 分支审计实测
-// 真实消息触发 `[Orchestrator] 统一上下文快照构建失败，降级到有限历史路径`。
-// on 模式未绑定仍必须 fail-closed。
 func TestBuildIncomingContextViewOffModeDefaultsTenant(t *testing.T) {
 	previous := tenant.CurrentMode()
 	tenant.SetMode(tenant.ModeOff)

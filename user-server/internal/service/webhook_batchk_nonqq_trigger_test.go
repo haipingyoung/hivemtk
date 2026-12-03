@@ -8,6 +8,7 @@ import (
 
 	"hivemtk-user/internal/model"
 	"hivemtk-user/internal/pkg/tenant"
+	"hivemtk-user/internal/pkg/testutil"
 
 	"gorm.io/gorm"
 )
@@ -141,13 +142,16 @@ func TestBatchK_NonQQHomeChannelsTriggerAIExactlyOnce(t *testing.T) {
 			defer restoreHTTP()
 
 			db := setupChannelFullDB(t)
+			testutil.ResetSchema(t, db, &model.Channel{}, &model.ChannelAccount{}, &model.PlatformChannelAccount{}, &model.AIAgent{})
+			ctx := customEditionContext(tenant.WithTenantID(context.Background(), tenant.DefaultTenantID))
 			tag := fmt.Sprintf("k-nonqq-%d", time.Now().UnixNano())
 			accountID := batchKNonQQAccount(t, db, c.channel, tag)
-			ctx := seedCanonicalPlatformReplyPolicy(t, db, tenant.DefaultTenantID, c.platform, accountID, c01ReplyAgentID)
+			seedPlatformReplyPolicy(t, db, tenant.DefaultTenantID, c.platform, accountID, true, false)
 
 			salesEntry := batchKSalesEngineEntryCounter(t)
 
 			ws := NewWebhookService()
+			ws.SetAgentBindingService(ctx, NewChannelAgentBindingService())
 			t.Cleanup(func() { ws.Stop(context.Background()) })
 
 			tr := &fakeAITrigger{}
@@ -163,7 +167,7 @@ func TestBatchK_NonQQHomeChannelsTriggerAIExactlyOnce(t *testing.T) {
 			// sales_engine.go:403-404），而本用例的正文非空 ⇒ 一定会走到那一步。
 			// 只给零值引擎实测就是在这一行 SIGSEGV。HumanizePolisher 是纯文本处理
 			// （去 AI 痕迹/符号/截断/个性化），不碰 LLM、不碰网络。
-			ws.SetSalesEngine(context.Background(), &SalesEngine{polisher: NewHumanizePolisher()})
+			ws.SetSalesEngine(ctx, &SalesEngine{polisher: NewHumanizePolisher()})
 			// 前置 2：这一家的账号级开关必须真放行，否则红因落在开关而不是触发归属。
 			if !ws.shouldTriggerAI(ctx, c.channel, accountID) {
 				t.Fatalf("前置不成立：%s 账号 %s 的 AIAgentEnabled 没让 shouldTriggerAI 放行，"+

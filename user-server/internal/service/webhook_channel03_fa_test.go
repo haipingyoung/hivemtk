@@ -22,10 +22,10 @@ import (
 // 各恰好一次，不能仅检查旧留痕行。本用例用 dispatchChannelFn 假分发 + newD03DispatchDB
 // 隔离库注入失败，不连任何真实渠道。
 func TestFAChannel03_DispatchFailureStaysRecoverableThenRecovers(t *testing.T) {
-	db := testutil.NewTestDB(t,
-		&model.WebhookEvent{}, &model.IntegrationAccount{}, &model.MessageHub{}, &model.InboxConversation{},
-		&model.Channel{}, &model.ChannelAccount{}, &model.PlatformChannelAccount{}, &model.CustomAccount{},
-	)
+	db := testutil.NewTestDB(t, &model.WebhookEvent{}, &model.IntegrationAccount{}, &model.MessageHub{},
+		&model.InboxConversation{}, &model.CustomAccount{}, &model.Channel{}, &model.ChannelAccount{},
+		&model.PlatformChannelAccount{}, &model.AIAgent{})
+	ctx := customEditionContext(tenant.WithTenantID(context.Background(), tenant.DefaultTenantID))
 	account := &model.CustomAccount{
 		TenantID: tenant.DefaultTenantID, AccountName: "fa-c03-recovery", AIAgentEnabled: true, Status: 1,
 	}
@@ -33,8 +33,9 @@ func TestFAChannel03_DispatchFailureStaysRecoverableThenRecovers(t *testing.T) {
 		t.Fatalf("seed custom recovery account: %v", err)
 	}
 	accountID := fmt.Sprintf("%d", account.ID)
-	ctx := seedCanonicalPlatformReplyPolicy(t, db, tenant.DefaultTenantID, string(ChannelCustom), accountID, c01ReplyAgentID)
+	seedPlatformReplyPolicy(t, db, tenant.DefaultTenantID, string(ChannelCustom), accountID, true, false)
 	svc := NewWebhookService()
+	svc.SetAgentBindingService(ctx, NewChannelAgentBindingService())
 	t.Cleanup(func() { svc.Stop(context.Background()) })
 
 	// AI 派工计数钉在全局总线上：triggerSalesEngine 第一句就是 PublishCustomerMessage，
